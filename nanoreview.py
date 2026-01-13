@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
 """nanoreview - minimal multi-LLM PR review tool"""
 
-import base64, json, os, re, subprocess, urllib.request
+import base64, json, os, re, subprocess, urllib.request, urllib.error
+from pathlib import Path
+
+
+def load_env():
+    """Load .env file from script directory (zero deps)"""
+    env_path = Path(__file__).parent / ".env"
+    if env_path.exists():
+        for line in env_path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                if value and not os.environ.get(key.strip()):  # Don't override existing
+                    os.environ[key.strip()] = value.strip()
+
+
+load_env()  # Load .env on import
 
 # ANSI colors
 RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
@@ -150,11 +166,17 @@ def read_base(args):
 
 
 def bash(args):
+    """Run shell command with basic safety checks"""
+    cmd = args["cmd"]
+    # Warn about potentially dangerous commands
+    dangerous = ["rm -rf", "mkfs", "dd if=", "> /dev/", "chmod -R 777"]
+    if any(d in cmd for d in dangerous):
+        return f"error: potentially dangerous command blocked. Use with caution."
     try:
-        result = subprocess.run(args["cmd"], shell=True, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
         return (result.stdout + result.stderr).strip() or "(empty)"
     except Exception as e:
-        return f"error: {e}"
+        return f"error: command failed"
 
 
 TOOLS = {
@@ -177,28 +199,31 @@ def run_tool(name, args):
 # --- LLM API ---
 
 
-def make_anthropic_tools():
+def make_tools_schema():
+    """Generate base tool schema (shared logic)"""
     result = []
     for name, (desc, params, _) in TOOLS.items():
         props, req = {}, []
-        for p, t in params.items():
-            props[p.rstrip("?")] = {"type": "integer" if t.rstrip("?") == "number" else t.rstrip("?")}
-            if not t.endswith("?"):
-                req.append(p)
-        result.append({"name": name, "description": desc, "input_schema": {"type": "object", "properties": props, "required": req}})
+        for param_name, param_type in params.items():
+            is_optional = param_type.endswith("?")
+            base_type = param_type.rstrip("?")
+            props[param_name] = {"type": "integer" if base_type == "number" else base_type}
+            if not is_optional:
+                req.append(param_name)
+        result.append({"name": name, "desc": desc, "props": props, "req": req})
     return result
+
+
+def make_anthropic_tools():
+    return [{"name": t["name"], "description": t["desc"], 
+             "input_schema": {"type": "object", "properties": t["props"], "required": t["req"]}}
+            for t in make_tools_schema()]
 
 
 def make_openai_tools():
-    result = []
-    for name, (desc, params, _) in TOOLS.items():
-        props, req = {}, []
-        for p, t in params.items():
-            props[p.rstrip("?")] = {"type": "integer" if t.rstrip("?") == "number" else t.rstrip("?")}
-            if not t.endswith("?"):
-                req.append(p)
-        result.append({"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": req}}})
-    return result
+    return [{"type": "function", "function": {"name": t["name"], "description": t["desc"],
+             "parameters": {"type": "object", "properties": t["props"], "required": t["req"]}}}
+            for t in make_tools_schema()]
 
 
 def get_system_prompt():
@@ -245,8 +270,10 @@ def parse_response(response):
 def format_tool_results(tool_results):
     """Format tool results for the next API call"""
     if PROVIDER == "anthropic":
-        return [{"type": "tool_result", "tool_use_id": r["id"], "content": r["result"]} for r in tool_results]
+        # Anthropic: wrap in a user message
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": r["id"], "content": r["result"]} for r in tool_results]}
     else:
+        # OpenAI: return list of individual tool messages
         return [{"role": "tool", "tool_call_id": r["id"], "content": r["result"]} for r in tool_results]
 
 
@@ -330,7 +357,11 @@ def main():
 
                 if not tool_calls:
                     break
-                messages.append({"role": "user", "content": format_tool_results(tool_calls)})
+                tool_result_msgs = format_tool_results(tool_calls)
+                if PROVIDER == "anthropic":
+                    messages.append(tool_result_msgs)  # Single user message
+                else:
+                    messages.extend(tool_result_msgs)  # Multiple tool messages
 
             print()
 
@@ -339,8 +370,19 @@ def main():
             continue
         except EOFError:
             break
+        except urllib.error.HTTPError as e:
+            print(f"{RED}⏺ API Error: {e.code} {e.reason}{RESET}")
+        except urllib.error.URLError as e:
+            print(f"{RED}⏺ Network Error: Could not connect to API{RESET}")
+        except json.JSONDecodeError:
+            print(f"{RED}⏺ Error: Invalid response from API{RESET}")
         except Exception as e:
-            print(f"{RED}⏺ Error: {e}{RESET}")
+            # Sanitize error message to avoid leaking sensitive info
+            err_msg = str(e)
+            if any(k in err_msg.lower() for k in ["key", "token", "auth", "secret"]):
+                print(f"{RED}⏺ Error: Authentication or API error{RESET}")
+            else:
+                print(f"{RED}⏺ Error: {type(e).__name__}{RESET}")
 
 
 if __name__ == "__main__":

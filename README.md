@@ -54,26 +54,26 @@ python nanoreview.py  # Falls back to Ollama if no API keys set
 nanoreview | gpt-4o (openai)
 
 ────────────────────────────────────────
-❯ /pr https://github.com/1rgs/nanocode/pull/1
+❯ /pr https://github.com/owner/repo/pull/123
 ────────────────────────────────────────
-⏺ Loaded: 1rgs/nanocode#1 - Add streaming support
+⏺ Loaded: owner/repo#123 - Add user authentication
 ────────────────────────────────────────
 ❯ Review this PR
 ────────────────────────────────────────
 
 ⏺ List_files()
-  ⎿  nanocode.py (+45, -12) [modified]
+  ⎿  src/auth.py (+45, -12) [modified]
 
 ⏺ Get_diff()
-  ⎿  diff --git a/nanocode.py b/nanocode.py ...+39 lines
+  ⎿  diff --git a/src/auth.py b/src/auth.py ...+39 lines
 
 ⏺ **Review Summary**
 
-**Overall:** Good PR that adds streaming response support.
+**Overall:** Good PR that adds authentication support.
 
 **Suggestions:**
-1. Line 165: Consider adding timeout for stream reads
-2. Line 180: Error handling could be more specific
+1. Line 42: Consider adding rate limiting for login attempts
+2. Line 67: Hash passwords with bcrypt instead of sha256
 
 ✓ Looks good with minor suggestions
 ────────────────────────────────────────
